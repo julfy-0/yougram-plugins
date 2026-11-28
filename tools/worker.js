@@ -7,6 +7,7 @@
 //   GET  /api/me             -> {user, admin, owned: [id плагинов, которые можно обновлять]}
 //   GET  /api/ratings, GET|POST|DELETE /api/reviews, GET|POST|DELETE /api/reports -> отзывы и жалобы (KV FEEDBACK)
 //   POST /api/publish        -> новый плагин или обновление; файл уходит ЧЕРНОВИКОМ релиза в GitHub
+//   POST /api/publish-music  -> новый трек (обязательно указан автор); аудио уходит ЧЕРНОВИКОМ релиза, build_index.py собирает music.json
 // Всё остальное отдаёт статика из site/ (binding ASSETS).
 //
 // Секреты/переменные (Cloudflare -> Settings -> Variables and Secrets, в репозиторий не класть):
@@ -499,6 +500,142 @@ async function publish(request, url, env) {
   return json({ ok: true, kind, id: m.id, name: marker.name || m.name, version: m.version, published, reason });
 }
 
+// ---------- приём музыки ----------
+// Тот же путь, что у плагинов: аудиофайл уходит черновиком релиза с меткой <!-- yg-music:{...} -->,
+// после Publish tools/build_index.py добавляет трек в site/music.json. Автор трека (artist) обязателен.
+
+const MAX_AUDIO = 32 * 1024 * 1024;
+
+// Формат определяем по содержимому, а не по имени файла.
+function sniffAudio(buf) {
+  const u = new Uint8Array(buf, 0, Math.min(buf.byteLength, 16));
+  const at = (i, str) => [...str].every((c, k) => u[i + k] === c.charCodeAt(0));
+  if (at(0, "ID3") || (u[0] === 0xff && (u[1] & 0xe0) === 0xe0)) return "mp3";
+  if (at(0, "OggS")) return "ogg";
+  if (at(0, "fLaC")) return "flac";
+  if (at(0, "RIFF") && at(8, "WAVE")) return "wav";
+  if (at(4, "ftyp")) return "m4a";
+  return "";
+}
+
+async function publishMusic(request, url, env) {
+  const user = await readSession(request, env);
+  if (!user) return json({ error: "Войдите через GitHub, чтобы добавить музыку", login: true }, 401);
+  if (list(env.BANNED).includes(user.login.toLowerCase())) return json({ error: "Публикация для этого аккаунта закрыта" }, 403);
+
+  const origin = request.headers.get("origin");
+  if (origin && origin !== url.origin) return json({ error: "Запрос с чужого сайта" }, 403);
+  if (!env.GITHUB_TOKEN || !env.REPO) return json({ error: "Сервер не настроен" }, 500);
+
+  const size = Number(request.headers.get("content-length"));
+  const metaLen = Number(request.headers.get("x-meta-len"));
+  if (!Number.isFinite(size) || size < 100) return json({ error: "Файл пустой или повреждён" }, 400);
+  if (size > MAX_AUDIO + 64 * 1024) return json({ error: "Через сайт можно отправить трек до 32 МБ" }, 413);
+  if (!request.body) return json({ error: "Нет файла" }, 400);
+  if (env.FEEDBACK && !isAdmin(env, user) && (await limited(env, request, "mu", 10))) {
+    return json({ error: "Слишком много загрузок, попробуйте позже" }, 429);
+  }
+
+  const whole = await request.arrayBuffer();
+  if (whole.byteLength !== size) return json({ error: "Файл получен не полностью, попробуйте ещё раз" }, 400);
+  let parts;
+  try {
+    parts = splitBody(whole, metaLen);
+  } catch (e) {
+    return json({ error: e.message }, 400);
+  }
+  const { meta: f, file: buf } = parts;
+  if (buf.byteLength < 100) return json({ error: "Файл пустой или повреждён" }, 400);
+  if (buf.byteLength > MAX_AUDIO) return json({ error: "Через сайт можно отправить трек до 32 МБ" }, 413);
+
+  const format = sniffAudio(buf);
+  if (!format) return json({ error: "Это не аудиофайл. Подходят mp3, ogg/opus, flac, wav и m4a" }, 400);
+
+  const title = cleanLine(f.title, 100);
+  const artist = cleanLine(f.artist, 100);
+  const album = cleanLine(f.album, 100);
+  const license = cleanLine(f.license, 80);
+  if (title.length < 1) return json({ error: "Укажите название трека" }, 400);
+  if (artist.length < 1) return json({ error: "Укажите автора трека: это обязательное поле" }, 400);
+  if (!license) return json({ error: "Укажите лицензию или напишите «Моё авторство»" }, 400);
+  if (f.rights !== true) return json({ error: "Подтвердите, что у вас есть права на этот трек" }, 400);
+  let cover = cleanLine(f.cover, 300);
+  if (cover) {
+    try {
+      const u = new URL(cover);
+      if (u.protocol !== "https:") throw 0;
+      cover = u.href;
+    } catch {
+      return json({ error: "Ссылка на обложку должна начинаться с https://" }, 400);
+    }
+  }
+  const dn = Number(f.duration);
+  const duration = Number.isFinite(dn) && dn >= 1 && dn <= 36000 ? Math.round(dn) : 0;
+
+  const ghHeaders = {
+    Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+    Accept: "application/vnd.github+json",
+    "User-Agent": UA,
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+
+  const mode = String(env.AUTO_APPROVE || "off").toLowerCase();
+  const trusted = isAdmin(env, user) || list(env.TRUSTED).includes(user.login.toLowerCase());
+  let auto = trusted || mode === "all";
+  let reason = "";
+  if (auto && !trusted) {
+    const minDays = Number(env.MIN_ACCOUNT_DAYS || 0);
+    if (minDays > 0 && (await accountAgeDays(env, user.login, ghHeaders)) < minDays) {
+      auto = false;
+      reason = `Ваш GitHub-аккаунт младше ${minDays} дн., поэтому трек проверят вручную`;
+    }
+  }
+
+  const marker = { uid: user.uid, login: user.login, kind: "music", title, artist, album, license, cover, duration, format };
+  const metaJson = JSON.stringify(marker).replace(/>/g, "\\u003e").replace(/</g, "\\u003c");
+  const tag = `music-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
+
+  const created = await fetch(`https://api.github.com/repos/${env.REPO}/releases`, {
+    method: "POST",
+    headers: { ...ghHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      tag_name: tag,
+      name: `Трек: ${artist.slice(0, 40)} - ${title.slice(0, 50)} (@${user.login})`,
+      body: `<!-- yg-music:${metaJson} -->\n`,
+      draft: true,
+      prerelease: false,
+      make_latest: "false",
+    }),
+  });
+  if (!created.ok) {
+    const detail = (await created.text().catch(() => "")).slice(0, 200);
+    return json({ error: `Не удалось создать заявку (GitHub ${created.status}): ${detail}` }, 502);
+  }
+  const release = await created.json();
+  const rel = `https://api.github.com/repos/${env.REPO}/releases/${release.id}`;
+
+  const upload = await fetch(
+    `https://uploads.github.com/repos/${env.REPO}/releases/${release.id}/assets?name=${encodeURIComponent(`${tag}.${format}`)}`,
+    { method: "POST", headers: { ...ghHeaders, "Content-Type": "application/octet-stream" }, body: buf },
+  );
+  if (!upload.ok) {
+    await fetch(rel, { method: "DELETE", headers: ghHeaders });
+    return json({ error: `Не удалось загрузить файл (GitHub ${upload.status})` }, 502);
+  }
+
+  let published = false;
+  if (auto) {
+    const pub = await fetch(rel, {
+      method: "PATCH",
+      headers: { ...ghHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ draft: false, make_latest: "false" }),
+    });
+    published = pub.ok;
+    if (!pub.ok) reason = "Файл принят, но сразу опубликовать не вышло: он ждёт ручной проверки";
+  }
+  return json({ ok: true, title, artist, published, reason });
+}
+
 // ---------- отзывы и жалобы (Cloudflare KV, привязка FEEDBACK) ----------
 // Пользователь приложения анонимен: клиент генерирует случайный device-id, сервер хранит только его хеш.
 // Один отзыв и одна жалоба на устройство и плагин (повторная отправка заменяет прежнюю).
@@ -699,6 +836,10 @@ export default {
     if (path === "/api/publish") {
       if (method !== "POST") return json({ error: "Метод не поддерживается" }, 405);
       return publish(request, url, env);
+    }
+    if (path === "/api/publish-music") {
+      if (method !== "POST") return json({ error: "Метод не поддерживается" }, 405);
+      return publishMusic(request, url, env);
     }
     const fbRes = feedbackRoute(path, method, request, url, env);
     if (fbRes) return fbRes;
