@@ -1,3 +1,18 @@
 {
-  "tracks": []
+  "tracks": [
+    {
+      "id": "rel-music-mx05knug-04360713",
+      "title": "Я российский новый пират [mp3uk.net]",
+      "artist": "Александр Пистолетов",
+      "album": "",
+      "duration": 210,
+      "format": "mp3",
+      "license": "CC BY 4.0",
+      "cover": "",
+      "url": "https://github.com/julfy-0/yougram-plugins/releases/download/music-mx05knug-04360713/music-mx05knug-04360713.mp3",
+      "added": 1795854792,
+      "verified": true,
+      "uploader": "julfy-0"
+    }
+  ]
 }
