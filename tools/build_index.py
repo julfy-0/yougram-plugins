@@ -31,6 +31,9 @@ MAX_PKG = 64 * 1024 * 1024      # лимит клиента
 MAX_ICON = 512 * 1024
 MAX_FILES = 200                 # лимит сканера в приложении
 SUBMIT_RE = re.compile(r"<!--\s*yg-submit:(\{.*?\})\s*-->", re.S)
+MUSIC_RE = re.compile(r"<!--\s*yg-music:(\{.*?\})\s*-->", re.S)
+AUDIO_EXT = {".mp3", ".ogg", ".opus", ".flac", ".wav", ".m4a"}
+MAX_AUDIO = 32 * 1024 * 1024
 MAGIC = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".webp": b"RIFF"}
 
 
@@ -133,8 +136,90 @@ def read_package(data):
     return m, icon, ext
 
 
+def get_all_releases():
+    out, page = [], 1
+    while True:
+        chunk = get_json(f"{API}/repos/{REPO}/releases?per_page=100&page={page}")
+        out += chunk
+        if len(chunk) < 100 or page >= 10:
+            return out
+        page += 1
+
+
+def https_or_none(u):
+    u = str(u or "")
+    return u if u.startswith("https://") or (ALLOW_HTTP and u.startswith("http://")) else None
+
+
+def build_music(releases, trusted):
+    """Треки из релизов с меткой <!-- yg-music:{...} --> (её ставит воркер сайта) -> site/music.json.
+
+    Автор трека (artist) обязателен: релиз без него пропускается. Треки, добавленные в music.json руками
+    (id не начинается с «rel-»), сохраняются. Удалил релиз на GitHub: трек пропал после пересборки.
+    """
+    path = f"{SITE}/music.json"
+    manual = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)
+        manual = [t for t in old.get("tracks", []) if isinstance(t, dict) and not str(t.get("id", "")).startswith("rel-")]
+    except FileNotFoundError:
+        pass
+    except (ValueError, AttributeError):
+        warn("music.json не читается, треки из релизов не обновлены")
+        return
+
+    tracks = []
+    for rel in releases:
+        if rel.get("draft") or rel.get("prerelease"):
+            continue
+        mt = MUSIC_RE.search(rel.get("body") or "")
+        if not mt:
+            continue
+        where = rel.get("tag_name")
+        try:
+            o = json.loads(mt.group(1))
+        except ValueError:
+            warn(f"{where}: метка музыки не читается, пропущено")
+            continue
+        title, artist = str(o.get("title", "")).strip(), str(o.get("artist", "")).strip()
+        if not title or not artist:
+            warn(f"{where}: нет названия или автора трека, пропущено")
+            continue
+        asset = next((a for a in rel.get("assets", [])
+                      if os.path.splitext(a["name"])[1].lower() in AUDIO_EXT and a.get("state", "uploaded") == "uploaded"), None)
+        url = asset and https_or_none(asset.get("browser_download_url"))
+        if not asset or not url or asset.get("size", 0) > MAX_AUDIO:
+            warn(f"{where}: нет подходящего аудиофайла (https, до 32 МБ), пропущено")
+            continue
+        login = str(o.get("login", "")) if isinstance(o.get("login"), str) else ""
+        t = {
+            "id": f"rel-{where}",
+            "title": title[:100],
+            "artist": artist[:100],
+            "album": str(o.get("album", ""))[:100],
+            "duration": o["duration"] if isinstance(o.get("duration"), int) and 0 < o["duration"] <= 36000 else 0,
+            "format": os.path.splitext(asset["name"])[1].lower().lstrip("."),
+            "license": str(o.get("license", ""))[:80],
+            "cover": https_or_none(o.get("cover")) or "",
+            "url": url,
+            "added": unix(rel["published_at"]),
+            "verified": login.lower() in trusted,
+            "uploader": login,
+        }
+        tracks.append(t)
+
+    tracks.sort(key=lambda t: t["added"], reverse=True)
+    out = json.dumps({"tracks": tracks + manual}, ensure_ascii=False, indent=2) + "\n"
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(out)
+    os.replace(tmp, path)
+    print(f"OK: {len(tracks)} трек(ов) из релизов, {len(manual)} добавлено вручную")
+
+
 def main():
-    releases = get_json(f"{API}/repos/{REPO}/releases?per_page=100")
+    releases = get_all_releases()
     cands = {}      # id -> [dict]
     for rel in releases:
         if rel.get("draft") or rel.get("prerelease"):
@@ -265,6 +350,7 @@ def main():
     with open(f"{SITE}/owners.json.tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(own)
     os.replace(f"{SITE}/owners.json.tmp", f"{SITE}/owners.json")
+    build_music(releases, trusted)
     print(f"OK: {len(entries)} плагин(ов): " + ", ".join(f'{e["id"]} {e["version"]}' for e in entries))
 
 
