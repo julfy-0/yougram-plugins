@@ -8,6 +8,9 @@
 //   GET  /api/ratings, GET|POST|DELETE /api/reviews, GET|POST|DELETE /api/reports -> отзывы и жалобы (KV FEEDBACK)
 //   POST /api/publish        -> новый плагин или обновление; файл уходит ЧЕРНОВИКОМ релиза в GitHub
 //   POST /api/publish-music  -> новый трек (обязательно указан автор); аудио уходит ЧЕРНОВИКОМ релиза, build_index.py собирает music.json
+//   GET  /api/my             -> личный кабинет: свои треки (включая черновики), плагины и заявки на проверке (?all=1 для админа)
+//   POST /api/music-edit     -> правка своего трека: название, автор, альбом, лицензия, обложка (файл, ссылка или убрать)
+//   POST /api/music-delete   -> удаление своего трека (релиз удаляется, после пересборки трек исчезает из каталога)
 // Всё остальное отдаёт статика из site/ (binding ASSETS).
 //
 // Секреты/переменные (Cloudflare -> Settings -> Variables and Secrets, в репозиторий не класть):
@@ -665,6 +668,257 @@ async function publishMusic(request, url, env) {
   return json({ ok: true, title, artist, published, reason });
 }
 
+// ---------- личный кабинет и правка треков ----------
+// Владелец трека записан в метке релиза <!-- yg-music:{"uid":..} -->. Правка меняет эту метку и обложку релиза,
+// а событие release.edited запускает пересборку music.json (см. .github/workflows/build-index.yml).
+
+const MUSIC_MARK = /<!--\s*yg-music:(\{[\s\S]*?\})\s*-->/;
+const SUBMIT_MARK = /<!--\s*yg-submit:(\{[\s\S]*?\})\s*-->/;
+const COVER_NAME = /-cover(?:-[a-z0-9]+)?\.(png|jpg|webp)$/i;
+const AUDIO_NAME = /\.(mp3|ogg|opus|flac|wav|m4a)$/i;
+
+const ghAuth = (env) => ({
+  Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+  Accept: "application/vnd.github+json",
+  "User-Agent": UA,
+  "X-GitHub-Api-Version": "2022-11-28",
+});
+
+async function listReleases(env) {
+  const out = [];
+  for (let page = 1; page <= 10; page++) {
+    const r = await fetch(`https://api.github.com/repos/${env.REPO}/releases?per_page=100&page=${page}`, { headers: ghAuth(env) });
+    if (!r.ok) throw new Error(`GitHub ${r.status}`);
+    const chunk = await r.json();
+    out.push(...chunk);
+    if (chunk.length < 100) break;
+  }
+  return out;
+}
+
+function readMarker(body, re) {
+  const m = re.exec(body || "");
+  if (!m) return null;
+  try {
+    const o = JSON.parse(m[1]);
+    return o && typeof o === "object" ? o : null;
+  } catch {
+    return null;
+  }
+}
+
+function trackView(rel, o, user) {
+  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+  const audio = assets.find((a) => AUDIO_NAME.test(a.name));
+  const cover = assets
+    .filter((a) => COVER_NAME.test(a.name))
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
+  const draft = Boolean(rel.draft);
+  const markCover = typeof o.cover === "string" && o.cover.startsWith("https://") ? o.cover : "";
+  return {
+    tag: rel.tag_name,
+    title: String(o.title || ""),
+    artist: String(o.artist || ""),
+    album: String(o.album || ""),
+    license: String(o.license || ""),
+    duration: Number.isInteger(o.duration) ? o.duration : 0,
+    format: audio ? audio.name.split(".").pop().toLowerCase() : String(o.format || ""),
+    draft,
+    owner: String(o.login || ""),
+    mine: o.uid === user.uid,
+    // У черновика ссылки на файлы закрыты авторизацией, поэтому показываем только внешнюю ссылку на обложку.
+    cover: draft ? markCover : cover ? cover.browser_download_url : markCover,
+    url: draft || !audio ? "" : audio.browser_download_url,
+    added: Math.floor(Date.parse(rel.published_at || rel.created_at) / 1000) || 0,
+  };
+}
+
+async function cabinetGate(request, url, env, write) {
+  const user = await readSession(request, env);
+  if (!user) return { res: json({ error: "Войдите через GitHub", login: true }, 401) };
+  if (write) {
+    if (list(env.BANNED).includes(user.login.toLowerCase())) return { res: json({ error: "Действие для этого аккаунта закрыто" }, 403) };
+    const origin = request.headers.get("origin");
+    if (origin && origin !== url.origin) return { res: json({ error: "Запрос с чужого сайта" }, 403) };
+  }
+  if (!env.GITHUB_TOKEN || !env.REPO) return { res: json({ error: "Сервер не настроен" }, 500) };
+  return { user };
+}
+
+async function myArea(request, url, env) {
+  const g = await cabinetGate(request, url, env, false);
+  if (g.res) return g.res;
+  const user = g.user;
+  const admin = isAdmin(env, user);
+  const all = admin && url.searchParams.get("all") === "1";
+
+  let releases;
+  try {
+    releases = await listReleases(env);
+  } catch (e) {
+    return json({ error: `Не удалось получить данные с GitHub (${e.message})` }, 502);
+  }
+
+  const tracks = [];
+  const pending = [];
+  for (const rel of releases) {
+    const mu = readMarker(rel.body, MUSIC_MARK);
+    if (mu) {
+      if (all || mu.uid === user.uid) tracks.push(trackView(rel, mu, user));
+      continue;
+    }
+    const sub = rel.draft ? readMarker(rel.body, SUBMIT_MARK) : null;
+    if (sub && (all || sub.uid === user.uid)) {
+      pending.push({ tag: rel.tag_name, title: String(rel.name || ""), kind: sub.kind === "update" ? "update" : "new", owner: String(sub.login || "") });
+    }
+  }
+  tracks.sort((a, b) => b.added - a.added);
+
+  const { plugins: catalogPlugins, owners } = await catalog(env, request);
+  const plugins = (catalogPlugins || [])
+    .filter((p) => (all ? canUpdate(env, user, owners, p.id) : owners[p.id] && owners[p.id].id === user.uid))
+    .map((p) => ({ id: p.id, name: p.name, version: p.version, category: p.category, icon: p.icon || "", description: p.description || "" }));
+
+  return json({ user: { login: user.login, avatar: user.avatar }, admin, all, tracks, plugins, pending });
+}
+
+// Поля трека те же, что при загрузке (см. publishMusic).
+function trackFields(f) {
+  const title = cleanLine(f.title, 100);
+  const artist = cleanLine(f.artist, 100);
+  const album = cleanLine(f.album, 100);
+  const license = cleanLine(f.license, 80);
+  if (title.length < 1) return { error: "Укажите название трека" };
+  if (artist.length < 1) return { error: "Укажите автора трека: это обязательное поле" };
+  if (!license) return { error: "Укажите лицензию или напишите «Моё авторство»" };
+  return { title, artist, album, license };
+}
+
+async function findOwnedMusic(env, user, tag) {
+  if (!ID_RE.test(tag)) return { res: json({ error: "Некорректный трек" }, 400) };
+  let releases;
+  try {
+    releases = await listReleases(env);
+  } catch (e) {
+    return { res: json({ error: `Не удалось получить данные с GitHub (${e.message})` }, 502) };
+  }
+  const rel = releases.find((r) => r.tag_name === tag);
+  const o = rel && readMarker(rel.body, MUSIC_MARK);
+  if (!o) return { res: json({ error: "Трек не найден. Править через сайт можно только треки, загруженные через сайт" }, 404) };
+  if (!isAdmin(env, user) && o.uid !== user.uid) return { res: json({ error: "Этот трек загрузил другой автор" }, 403) };
+  return { rel, o };
+}
+
+async function editMusic(request, url, env) {
+  const g = await cabinetGate(request, url, env, true);
+  if (g.res) return g.res;
+  const user = g.user;
+
+  const size = Number(request.headers.get("content-length"));
+  const metaLen = Number(request.headers.get("x-meta-len"));
+  if (!Number.isFinite(size) || size < 2) return json({ error: "Пустой запрос" }, 400);
+  if (size > MAX_COVER + 64 * 1024) return json({ error: "Обложка должна быть не больше 2 МБ" }, 413);
+  if (env.FEEDBACK && !isAdmin(env, user) && (await limited(env, request, "me", 30))) {
+    return json({ error: "Слишком много запросов, попробуйте позже" }, 429);
+  }
+
+  const whole = await request.arrayBuffer();
+  if (whole.byteLength !== size) return json({ error: "Файл получен не полностью, попробуйте ещё раз" }, 400);
+  if (!Number.isInteger(metaLen) || metaLen < 2 || metaLen > 64 * 1024 || metaLen > whole.byteLength) return json({ error: "Некорректный запрос" }, 400);
+  let f;
+  try {
+    f = JSON.parse(new TextDecoder().decode(whole.slice(0, metaLen)));
+  } catch {
+    return json({ error: "Некорректный запрос" }, 400);
+  }
+  if (!f || typeof f !== "object") return json({ error: "Некорректный запрос" }, 400);
+  const coverBuf = whole.byteLength > metaLen ? whole.slice(metaLen) : null;
+
+  const fields = trackFields(f);
+  if (fields.error) return json({ error: fields.error }, 400);
+
+  const mode = ["keep", "file", "url", "remove"].includes(f.coverMode) ? f.coverMode : "keep";
+  let coverExt = "";
+  let coverUrl = "";
+  if (mode === "file") {
+    coverExt = coverBuf ? sniffImage(coverBuf) : "";
+    if (!coverExt) return json({ error: "Обложка должна быть картинкой png, jpg или webp" }, 400);
+  } else if (mode === "url") {
+    try {
+      const u = new URL(cleanLine(f.cover, 300));
+      if (u.protocol !== "https:") throw 0;
+      coverUrl = u.href;
+    } catch {
+      return json({ error: "Ссылка на обложку должна начинаться с https://" }, 400);
+    }
+  }
+
+  const found = await findOwnedMusic(env, user, String(f.tag || ""));
+  if (found.res) return found.res;
+  const { rel, o } = found;
+  const tag = rel.tag_name;
+  const rest = `https://api.github.com/repos/${env.REPO}`;
+  const gh = ghAuth(env);
+  const oldCovers = (rel.assets || []).filter((a) => COVER_NAME.test(a.name));
+  const dropCovers = () => Promise.all(oldCovers.map((a) => fetch(`${rest}/releases/assets/${a.id}`, { method: "DELETE", headers: gh })));
+
+  let cover = typeof o.cover === "string" ? o.cover : "";
+  if (mode === "file") {
+    // Новый файл грузим первым, старый удаляем после: при сбое обложка не пропадёт.
+    // Имя с меткой времени, чтобы ссылка менялась и приложения не показывали закэшированную старую картинку.
+    const name = `${tag}-cover-${Date.now().toString(36)}.${coverExt}`;
+    const up = await fetch(`https://uploads.github.com/repos/${env.REPO}/releases/${rel.id}/assets?name=${encodeURIComponent(name)}`, {
+      method: "POST",
+      headers: { ...gh, "Content-Type": "application/octet-stream" },
+      body: coverBuf,
+    });
+    if (!up.ok) return json({ error: `Не удалось загрузить обложку (GitHub ${up.status})` }, 502);
+    await dropCovers();
+    cover = "";
+  } else if (mode === "url") {
+    await dropCovers();
+    cover = coverUrl;
+  } else if (mode === "remove") {
+    await dropCovers();
+    cover = "";
+  }
+
+  // Поле edited меняет текст релиза, поэтому GitHub всегда присылает событие release.edited и каталог пересобирается.
+  const marker = { ...o, ...fields, cover, edited: nowSec() };
+  const metaJson = JSON.stringify(marker).replace(/>/g, "\\u003e").replace(/</g, "\\u003c");
+  const owner = String(o.login || user.login);
+  const patch = await fetch(`${rest}/releases/${rel.id}`, {
+    method: "PATCH",
+    headers: { ...gh, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: `Трек: ${fields.artist.slice(0, 40)} - ${fields.title.slice(0, 50)} (@${owner})`,
+      body: `<!-- yg-music:${metaJson} -->\n`,
+    }),
+  });
+  if (!patch.ok) {
+    const detail = (await patch.text().catch(() => "")).slice(0, 200);
+    return json({ error: `Не удалось сохранить (GitHub ${patch.status}): ${detail}` }, 502);
+  }
+  return json({ ok: true, tag, published: !rel.draft, title: fields.title, artist: fields.artist });
+}
+
+async function deleteMusic(request, url, env) {
+  const g = await cabinetGate(request, url, env, true);
+  if (g.res) return g.res;
+  const user = g.user;
+  const b = await readBody(request);
+  if (!b) return json({ error: "Некорректный запрос" }, 400);
+  const found = await findOwnedMusic(env, user, String(b.tag || ""));
+  if (found.res) return found.res;
+  const { rel } = found;
+  const gh = ghAuth(env);
+  const del = await fetch(`https://api.github.com/repos/${env.REPO}/releases/${rel.id}`, { method: "DELETE", headers: gh });
+  if (!del.ok) return json({ error: `Не удалось удалить (GitHub ${del.status})` }, 502);
+  // Тег остаётся в репозитории после удаления релиза; убираем его, чтобы не копился мусор. Ошибку игнорируем.
+  await fetch(`https://api.github.com/repos/${env.REPO}/git/refs/tags/${encodeURIComponent(rel.tag_name)}`, { method: "DELETE", headers: gh }).catch(() => {});
+  return json({ ok: true });
+}
+
 // ---------- отзывы и жалобы (Cloudflare KV, привязка FEEDBACK) ----------
 // Пользователь приложения анонимен: клиент генерирует случайный device-id, сервер хранит только его хеш.
 // Один отзыв и одна жалоба на устройство и плагин (повторная отправка заменяет прежнюю).
@@ -869,6 +1123,14 @@ export default {
     if (path === "/api/publish-music") {
       if (method !== "POST") return json({ error: "Метод не поддерживается" }, 405);
       return publishMusic(request, url, env);
+    }
+    if (path === "/api/my") {
+      if (method !== "GET") return json({ error: "Метод не поддерживается" }, 405);
+      return myArea(request, url, env);
+    }
+    if (path === "/api/music-edit" || path === "/api/music-delete") {
+      if (method !== "POST") return json({ error: "Метод не поддерживается" }, 405);
+      return path === "/api/music-edit" ? editMusic(request, url, env) : deleteMusic(request, url, env);
     }
     const fbRes = feedbackRoute(path, method, request, url, env);
     if (fbRes) return fbRes;

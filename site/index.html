@@ -158,6 +158,15 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
 .check input{width:20px;height:20px;margin:2px 0 0;accent-color:var(--primary);flex:none}
 #mcprev{width:48px;height:48px;border-radius:8px;object-fit:cover;flex:none}
 .trk .by{color:var(--on-surface);font:500 14px/20px var(--font)}
+.sect{margin:28px 4px 4px;font:500 16px/24px var(--font);display:flex;align-items:center;justify-content:space-between;gap:12px}
+.sect .btn{height:32px;padding:0 12px}
+.errtext{color:var(--error)}
+.tag.ok{background:var(--primary-container);color:var(--on-primary-container);border-color:transparent}
+.tag.wait{background:var(--secondary-container);color:var(--on-secondary-container);border-color:transparent}
+.cprev{width:56px;height:56px;border-radius:8px;object-fit:cover;flex:none;background:var(--sc-highest)}
+.ico.round{border-radius:50%}
+.card .muted{color:var(--on-surface-variant);margin:0}
+.me-opt{margin:12px 0 0}
 @media (max-width:480px){.fab span{display:none}.fab{padding:0 16px;border-radius:16px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -171,6 +180,7 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
     <div class="tabs" role="tablist">
       <button type="button" class="tab" role="tab" id="tabPlugins" aria-selected="true">Плагины</button>
       <button type="button" class="tab" role="tab" id="tabMusic" aria-selected="false">Музыка</button>
+      <button type="button" class="tab" role="tab" id="tabCab" aria-selected="false">Кабинет</button>
     </div>
   </div>
   <div class="progress on" id="progress" role="progressbar" aria-label="Загрузка"></div>
@@ -185,6 +195,7 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
   <div class="chips" id="cats"></div>
   <div id="list"></div>
   <div id="mlist" class="hidden"></div>
+  <div id="clist" class="hidden"></div>
 </main>
 
 <button type="button" class="fab" id="pubBtn">
@@ -309,6 +320,46 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
   </form>
 </dialog>
 
+<dialog id="medit" aria-labelledby="meditTitle">
+  <svg class="dlg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+  <h2 id="meditTitle">Изменить трек</h2>
+  <form id="meForm" novalidate>
+    <p class="supporting">Аудиофайл остаётся прежним. Изменения появятся в каталоге и в приложении через 1–2 минуты.</p>
+    <div class="field">
+      <input type="text" id="metitle" maxlength="100" placeholder=" " autocomplete="off">
+      <label for="metitle">Название трека *</label>
+    </div>
+    <div class="field">
+      <input type="text" id="meartist" maxlength="100" placeholder=" " autocomplete="off">
+      <label for="meartist">Автор трека *</label>
+    </div>
+    <div class="field">
+      <input type="text" id="mealbum" maxlength="100" placeholder=" " autocomplete="off">
+      <label for="mealbum">Альбом (необязательно)</label>
+    </div>
+    <div class="field">
+      <input type="text" id="melic" maxlength="80" placeholder=" " autocomplete="off" list="liclist">
+      <label for="melic">Лицензия *</label>
+    </div>
+    <div class="filepick">
+      <img id="mecprev" class="cprev" alt="" hidden>
+      <button type="button" class="btn outlined" id="mecchoose"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>Обложка</button>
+      <span id="mecname">Обложки нет (до 2 МБ)</span>
+      <button type="button" class="icon-btn" id="mecclear" hidden aria-label="Убрать обложку"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>
+      <input type="file" id="mecfile" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden>
+    </div>
+    <div class="field">
+      <input type="text" id="mecurl" placeholder=" " autocomplete="off">
+      <label for="mecurl">Или ссылка на обложку, https:// (необязательно)</label>
+    </div>
+    <p id="mestatus" role="status"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn text" id="mecancel">Закрыть</button>
+      <button type="submit" class="btn text" id="mesend">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="snack" id="snack" role="status"></div>
 
 <script>
@@ -318,10 +369,12 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
     check: "M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z",
     download: "M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z",
     up: "M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z",
+    edit: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
+    del: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
     ext: "M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5C13 2.12 11.88 1 10.5 1S8 2.12 8 3.5V5H4c-1.1 0-1.99.9-1.99 2v3.8H3.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7 1.49 0 2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5c1.38 0 2.5-1.12 2.5-2.5S21.88 11 20.5 11z"
   };
   var plugins = [], cat = "", q = "", loaded = false, failed = false;
-  var user = null, owned = [], target = null;
+  var user = null, owned = [], target = null, adm = false;
   var $ = function (id) { return document.getElementById(id); };
 
   function el(tag, cls, text) {
@@ -445,7 +498,8 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
     var out = el("button", "btn text", "Выйти"); out.type = "button";
     out.onclick = function () {
       fetch("/api/auth/logout", { method: "POST" }).catch(function () {}).then(function () {
-        user = null; owned = []; renderAcct(); render();
+        user = null; owned = []; adm = false; cabData = null; renderAcct(); render(); renderMusic();
+        if (tab === "cab") setTab("cab");
       });
     };
     box.appendChild(out);
@@ -453,9 +507,9 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
 
   function loadMe() {
     return fetch("/api/me", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
-      user = d.user || null; owned = d.owned || [];
-    }).catch(function () { user = null; owned = []; })
-      .then(function () { renderAcct(); render(); });
+      user = d.user || null; owned = d.owned || []; adm = !!d.admin;
+    }).catch(function () { user = null; owned = []; adm = false; })
+      .then(function () { renderAcct(); render(); renderMusic(); if (tab === "cab") setTab("cab"); });
   }
 
   var DEFAULT_CATS = ["Утилиты", "Общение", "Оформление", "Безопасность", "Разработка", "Игры", "Другое"];
@@ -614,33 +668,48 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
         document.querySelectorAll("#mlist audio").forEach(function (o) { if (o !== au) o.pause(); });
       });
       card.appendChild(au);
+      var tg = typeof t.id === "string" && t.id.indexOf("rel-") === 0 ? t.id.slice(4) : "";
+      if (tg && user && (adm || String(t.uploader || "").toLowerCase() === user.login.toLowerCase())) {
+        var act = el("div", "actions"), eb = el("button", "btn outlined"); eb.type = "button";
+        eb.appendChild(svg(ICON.edit)); eb.appendChild(document.createTextNode("Изменить"));
+        eb.onclick = function () { openEdit({ tag: tg, title: t.title, artist: t.artist, album: t.album, license: t.license, cover: t.cover }); };
+        act.appendChild(eb); card.appendChild(act);
+      }
       group.appendChild(card);
     });
     list.appendChild(group);
   }
   function setTab(name) {
     tab = name;
-    var m = name === "music";
-    $("tabPlugins").setAttribute("aria-selected", String(!m));
+    var m = name === "music", c = name === "cab", p = name === "plugins";
+    $("tabPlugins").setAttribute("aria-selected", String(p));
     $("tabMusic").setAttribute("aria-selected", String(m));
-    $("list").classList.toggle("hidden", m);
-    $("cats").classList.toggle("hidden", m);
+    $("tabCab").setAttribute("aria-selected", String(c));
+    $("list").classList.toggle("hidden", !p);
+    $("cats").classList.toggle("hidden", !p);
     $("mlist").classList.toggle("hidden", !m);
+    $("clist").classList.toggle("hidden", !c);
+    document.querySelector(".search").classList.toggle("hidden", c);
+    $("pubBtn").classList.toggle("hidden", c);
     $("pubLbl").textContent = m ? "Добавить музыку" : "Опубликовать плагин";
     $("q").placeholder = m ? "Поиск музыки" : "Поиск плагинов";
     $("q").setAttribute("aria-label", $("q").placeholder);
-    $("sub").textContent = m ? (mloaded ? (mfailed ? "Не удалось загрузить музыку" : "Треков: " + tracks.length) : "Загрузка…")
-                             : (failed ? "Не удалось загрузить каталог" : "Плагинов: " + plugins.length);
-    if (m) renderMusic(); else render();
-    if (location.hash !== (m ? "#music" : "")) history.replaceState(null, "", m ? "#music" : location.pathname + location.search);
+    $("sub").textContent = c ? (user ? "Личный кабинет" : "Войдите, чтобы открыть кабинет")
+      : m ? (mloaded ? (mfailed ? "Не удалось загрузить музыку" : "Треков: " + tracks.length) : "Загрузка…")
+          : (failed ? "Не удалось загрузить каталог" : "Плагинов: " + plugins.length);
+    if (m) renderMusic(); else if (c) loadCabinet(); else render();
+    var hash = m ? "#music" : c ? "#cabinet" : "";
+    if (location.hash !== hash) history.replaceState(null, "", hash || location.pathname + location.search);
   }
   $("tabPlugins").onclick = function () { setTab("plugins"); };
   $("tabMusic").onclick = function () { setTab("music"); };
+  $("tabCab").onclick = function () { setTab("cab"); };
   fetch("music.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (d) {
     tracks = Array.isArray(d.tracks) ? d.tracks : []; mloaded = true;
   }).catch(function () { mloaded = true; mfailed = true; })
     .then(function () { if (tab === "music") setTab("music"); });
   if (location.hash === "#music") setTab("music");
+  else if (location.hash === "#cabinet") setTab("cab");
   // ---- Добавление музыки ----
   var mpub = $("mpub"), mstatus = $("mstatus"), mdur = 0;
   function msay(text, err) { mstatus.textContent = text; mstatus.className = err ? "err" : ""; }
@@ -715,6 +784,240 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
       .catch(function () { msay("Нет связи с сервером", true); })
       .then(function () { btn.disabled = false; });
   });
+  // ---- Правка трека ----
+  var medit = $("medit"), mestatus = $("mestatus"), editing = null, ecFile = null, ecRemoved = false, ecBlob = "";
+  function mesay(text, err) { mestatus.textContent = text; mestatus.className = err ? "err" : ""; }
+  function ecShow(src, isBlob) {
+    var im = $("mecprev");
+    if (ecBlob) { URL.revokeObjectURL(ecBlob); ecBlob = ""; }
+    if (src) { if (isBlob) ecBlob = src; im.src = src; im.hidden = false; }
+    else { im.removeAttribute("src"); im.hidden = true; }
+    $("mecclear").hidden = !src;
+  }
+  function openEdit(t) {
+    editing = t; ecFile = null; ecRemoved = false;
+    var cur = (t.cover && safeUrl(t.cover)) || "";
+    mesay("");
+    $("mecfile").value = ""; $("mecurl").value = "";
+    $("metitle").value = t.title || ""; $("meartist").value = t.artist || "";
+    $("mealbum").value = t.album || ""; $("melic").value = t.license || "";
+    $("mecname").textContent = cur ? "Текущая обложка" : "Обложки нет (до 2 МБ)";
+    ecShow(cur, false);
+    medit.showModal();
+  }
+  $("mecancel").onclick = function () { medit.close(); };
+  medit.addEventListener("close", function () { ecShow("", false); });
+  $("mecchoose").onclick = function () { $("mecfile").click(); };
+  $("mecfile").addEventListener("change", function () {
+    var f = $("mecfile").files[0];
+    if (!f) return;
+    if (!/\.(png|jpe?g|webp)$/i.test(f.name)) { $("mecfile").value = ""; return mesay("Обложка должна быть png, jpg или webp", true); }
+    if (f.size > 2 * 1024 * 1024) { $("mecfile").value = ""; return mesay("Обложка должна быть не больше 2 МБ", true); }
+    mesay(""); ecFile = f; ecRemoved = false; $("mecurl").value = "";
+    $("mecname").textContent = f.name + " \u00b7 " + size(f.size);
+    ecShow(URL.createObjectURL(f), true);
+  });
+  $("mecclear").onclick = function () {
+    ecFile = null; ecRemoved = true; $("mecfile").value = ""; $("mecurl").value = "";
+    $("mecname").textContent = "Обложка будет убрана"; ecShow("", false);
+  };
+  $("mecurl").addEventListener("change", function () {
+    var u = $("mecurl").value.trim();
+    if (!u) return;
+    ecFile = null; ecRemoved = false; $("mecfile").value = "";
+    var ok = /^https:\/\//i.test(u) && safeUrl(u);
+    $("mecname").textContent = "Обложка по ссылке";
+    ecShow(ok || "", false);
+  });
+  $("meForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var v = function (id) { return $(id).value.trim(); };
+    if (!editing) return;
+    if (!v("metitle")) return mesay("Укажите название трека", true);
+    if (!v("meartist")) return mesay("Укажите автора трека: это обязательное поле", true);
+    if (!v("melic")) return mesay("Укажите лицензию или напишите «Моё авторство»", true);
+    var mode = "keep", curl = v("mecurl");
+    if (ecFile) mode = "file";
+    else if (curl) { if (!/^https:\/\//i.test(curl)) return mesay("Ссылка на обложку должна начинаться с https://", true); mode = "url"; }
+    else if (ecRemoved) mode = "remove";
+    var meta = { tag: editing.tag, title: v("metitle"), artist: v("meartist"), album: v("mealbum"), license: v("melic"), coverMode: mode, cover: mode === "url" ? curl : "" };
+    var metaBytes = new TextEncoder().encode(JSON.stringify(meta));
+    var btn = $("mesend"); btn.disabled = true; mesay("Сохранение…");
+    fetch("/api/music-edit", {
+      method: "POST",
+      headers: { "X-Meta-Len": String(metaBytes.length), "Content-Type": "application/octet-stream" },
+      body: new Blob(mode === "file" ? [metaBytes, ecFile] : [metaBytes])
+    })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, d: d }; }); })
+      .then(function (res) {
+        if (res.ok) {
+          medit.close();
+          // Каталог обновится после пересборки; пока правим локальные копии, чтобы не показывать старое.
+          tracks.forEach(function (t) {
+            if (t && t.id === "rel-" + meta.tag) {
+              t.title = meta.title; t.artist = meta.artist; t.album = meta.album; t.license = meta.license;
+              if (mode === "url") t.cover = meta.cover; else if (mode === "remove") t.cover = "";
+            }
+          });
+          if (cabData) cabData.tracks.forEach(function (t) {
+            if (t.tag === meta.tag) {
+              t.title = meta.title; t.artist = meta.artist; t.album = meta.album; t.license = meta.license;
+              if (mode === "url") t.cover = meta.cover; else if (mode === "remove") t.cover = "";
+            }
+          });
+          renderMusic(); if (tab === "cab") loadCabinet();
+          snack(res.d.published === false ? "Изменения сохранены, трек всё ещё ждёт проверки" : "Изменения сохранены, в каталоге появятся через 1\u20132 минуты");
+        } else if (res.status === 401) { medit.close(); user = null; adm = false; renderAcct(); render(); renderMusic(); snack("Сессия истекла, войдите заново"); if (tab === "cab") setTab("cab"); }
+        else mesay(res.d.error || "Не удалось сохранить", true);
+      })
+      .catch(function () { mesay("Нет связи с сервером", true); })
+      .then(function () { btn.disabled = false; });
+  });
+
+  // ---- Личный кабинет ----
+  var cabData = null, cabAll = false, cabReq = 0;
+  function jsonRes(r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, d: d }; }); }
+  function cabMessage(text, err) {
+    var box = $("clist"); box.textContent = "";
+    box.appendChild(el("p", "supporting" + (err ? " errtext" : ""), text));
+  }
+  function loadCabinet() {
+    var box = $("clist");
+    if (!user) {
+      box.textContent = "";
+      var g = el("div", "group"), c = el("div", "card gate");
+      c.appendChild(el("p", "supporting", "Войдите через GitHub: в кабинете ваши треки, плагины и заявки, которые ждут проверки."));
+      var a = el("a", "btn tonal", "Войти через GitHub"); a.href = "/api/auth/login";
+      c.appendChild(a); g.appendChild(c); box.appendChild(g);
+      return;
+    }
+    if (!cabData) cabMessage("Загрузка…");
+    var tok = ++cabReq;
+    fetch("/api/my" + (cabAll ? "?all=1" : ""), { cache: "no-store" }).then(jsonRes).then(function (res) {
+      if (tok !== cabReq) return;
+      if (res.status === 401) { user = null; adm = false; cabData = null; renderAcct(); setTab("cab"); return; }
+      if (!res.ok) { cabMessage(res.d.error || "Не удалось загрузить кабинет", true); return; }
+      cabData = res.d; drawCabinet();
+    }).catch(function () { if (tok === cabReq) cabMessage("Нет связи с сервером", true); });
+  }
+  function section(title, btnText, onBtn) {
+    var h = el("div", "sect"); h.appendChild(el("span", null, title));
+    if (btnText) { var b = el("button", "btn tonal", btnText); b.type = "button"; b.onclick = onBtn; h.appendChild(b); }
+    return h;
+  }
+  function emptyCard(text) {
+    var g = el("div", "group"), c = el("div", "card"); c.appendChild(el("p", "muted", text)); g.appendChild(c); return g;
+  }
+  function drawCabinet() {
+    var box = $("clist"), d = cabData; box.textContent = "";
+    // профиль
+    var pg = el("div", "group"), pc = el("div", "card"), pr = el("div", "row"), pi = el("div", "ico round");
+    var au = d.user && d.user.avatar && safeUrl(d.user.avatar);
+    if (au && /(^|\.)githubusercontent\.com$/.test(new URL(au).hostname)) { var im = document.createElement("img"); im.src = au; im.alt = ""; pi.appendChild(im); }
+    else pi.textContent = (user.login || "?").charAt(0).toUpperCase();
+    var pb = el("div", "body");
+    pb.appendChild(el("h2", "name", user.login));
+    pb.appendChild(el("div", "sup", (d.admin ? "Администратор" : "Автор") + " \u00b7 треков: " + d.tracks.length + " \u00b7 плагинов: " + d.plugins.length));
+    pr.appendChild(pi); pr.appendChild(pb); pc.appendChild(pr);
+    if (d.admin) {
+      var lb = el("label", "check me-opt"), cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = cabAll;
+      cb.onchange = function () { cabAll = cb.checked; cabData = null; loadCabinet(); };
+      lb.appendChild(cb); lb.appendChild(el("span", null, "Показать работы всех авторов")); pc.appendChild(lb);
+    }
+    pg.appendChild(pc); box.appendChild(pg);
+
+    // треки
+    box.appendChild(section("Музыка", "Добавить трек", function () { openMusicDialog(); }));
+    if (!d.tracks.length) box.appendChild(emptyCard("Здесь появятся треки, которые вы загрузили через сайт."));
+    else {
+      var tg = el("div", "group");
+      d.tracks.forEach(function (t) {
+        var card = el("article", "card trk"), row = el("div", "row"), ico = el("div", "ico");
+        var cu = t.cover && safeUrl(t.cover);
+        if (cu) { var img = document.createElement("img"); img.src = cu; img.alt = ""; img.loading = "lazy"; ico.appendChild(img); }
+        else ico.textContent = "\u266A";
+        var body = el("div", "body");
+        body.appendChild(el("h2", "name", t.title));
+        body.appendChild(el("div", "by", t.artist || "Автор не указан"));
+        body.appendChild(el("div", "sup", [t.album, t.duration ? dur(t.duration) : "", t.format].filter(Boolean).join(" \u00b7 ")));
+        if (t.license) body.appendChild(el("div", "pid", "Лицензия: " + t.license));
+        var tags = el("div", "tags");
+        tags.appendChild(el("span", "tag " + (t.draft ? "wait" : "ok"), t.draft ? "На проверке" : "В каталоге"));
+        if (d.all && t.owner) tags.appendChild(el("span", "tag", "@" + t.owner));
+        body.appendChild(tags);
+        row.appendChild(ico); row.appendChild(body); card.appendChild(row);
+        var tu = t.url && safeUrl(t.url);
+        if (tu) {
+          var a = document.createElement("audio"); a.controls = true; a.preload = "none"; a.src = tu;
+          a.addEventListener("play", function () { document.querySelectorAll("#clist audio").forEach(function (o) { if (o !== a) o.pause(); }); });
+          card.appendChild(a);
+        }
+        var act = el("div", "actions");
+        var del = el("button", "btn text"); del.type = "button"; del.appendChild(svg(ICON.del)); del.appendChild(document.createTextNode("Удалить"));
+        del.onclick = function () { deleteTrack(t, del); };
+        var ed = el("button", "btn outlined"); ed.type = "button"; ed.appendChild(svg(ICON.edit)); ed.appendChild(document.createTextNode("Изменить"));
+        ed.onclick = function () { openEdit(t); };
+        act.appendChild(del); act.appendChild(ed); card.appendChild(act);
+        tg.appendChild(card);
+      });
+      box.appendChild(tg);
+    }
+
+    // плагины
+    box.appendChild(section("Плагины", "Опубликовать", function () { openDialog(null); }));
+    if (!d.plugins.length) box.appendChild(emptyCard("Плагины, которые вы выпустили через сайт, появятся здесь. Отсюда же можно загрузить обновление."));
+    else {
+      var pgp = el("div", "group");
+      d.plugins.forEach(function (p) {
+        var card = el("article", "card"), row = el("div", "row"), ico = el("div", "ico");
+        var iu = p.icon && safeUrl(p.icon);
+        if (iu) { var img = document.createElement("img"); img.src = iu; img.alt = ""; img.loading = "lazy"; ico.appendChild(img); }
+        else ico.textContent = (p.name || "?").charAt(0).toUpperCase();
+        var body = el("div", "body");
+        body.appendChild(el("h2", "name", p.name));
+        body.appendChild(el("div", "sup", ["v" + p.version, p.category].filter(Boolean).join(" \u00b7 ")));
+        body.appendChild(el("div", "pid", p.id));
+        row.appendChild(ico); row.appendChild(body); card.appendChild(row);
+        var act = el("div", "actions"), up = el("button", "btn outlined"); up.type = "button";
+        up.appendChild(svg(ICON.up)); up.appendChild(document.createTextNode("Обновить"));
+        up.onclick = function () {
+          var full = plugins.filter(function (x) { return x.id === p.id; })[0] || p;
+          openDialog(full);
+        };
+        act.appendChild(up); card.appendChild(act); pgp.appendChild(card);
+      });
+      box.appendChild(pgp);
+    }
+
+    // заявки на проверке
+    if (d.pending.length) {
+      box.appendChild(section("Ждут проверки"));
+      var wg = el("div", "group");
+      d.pending.forEach(function (x) {
+        var card = el("article", "card"), row = el("div", "row"), body = el("div", "body");
+        body.appendChild(el("h2", "name", x.title || x.tag));
+        var tags = el("div", "tags");
+        tags.appendChild(el("span", "tag wait", x.kind === "update" ? "Обновление плагина" : "Новый плагин"));
+        if (d.all && x.owner) tags.appendChild(el("span", "tag", "@" + x.owner));
+        body.appendChild(tags); row.appendChild(body); card.appendChild(row); wg.appendChild(card);
+      });
+      box.appendChild(wg);
+    }
+  }
+  function deleteTrack(t, btn) {
+    if (!window.confirm("Удалить трек «" + t.title + "»? Это нельзя отменить.")) return;
+    btn.disabled = true;
+    fetch("/api/music-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tag: t.tag }) })
+      .then(jsonRes).then(function (res) {
+        if (res.ok) {
+          if (cabData) cabData.tracks = cabData.tracks.filter(function (x) { return x.tag !== t.tag; });
+          tracks = tracks.filter(function (x) { return !(x && x.id === "rel-" + t.tag); });
+          drawCabinet(); renderMusic();
+          snack("Трек удалён, из каталога исчезнет через 1\u20132 минуты");
+        } else { btn.disabled = false; snack(res.d.error || "Не удалось удалить"); }
+      })
+      .catch(function () { btn.disabled = false; snack("Нет связи с сервером"); });
+  }
 })();
 </script>
 </body>
