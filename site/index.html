@@ -154,6 +154,9 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
 .trk audio{width:100%;margin-top:12px;height:40px}
 .trk .pid{font-family:var(--font)}
 
+.check{display:flex;align-items:flex-start;gap:12px;margin:0 0 16px;color:var(--on-surface);cursor:pointer}
+.check input{width:20px;height:20px;margin:2px 0 0;accent-color:var(--primary);flex:none}
+.trk .by{color:var(--on-surface);font:500 14px/20px var(--font)}
 @media (max-width:480px){.fab span{display:none}.fab{padding:0 16px;border-radius:16px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -185,7 +188,7 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
 
 <button type="button" class="fab" id="pubBtn">
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z"/></svg>
-  <span>Опубликовать плагин</span>
+  <span id="pubLbl">Опубликовать плагин</span>
 </button>
 
 <dialog id="pub" aria-labelledby="pubTitle">
@@ -251,6 +254,53 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
     <div class="dlg-actions">
       <button type="button" class="btn text" id="pcancel">Закрыть</button>
       <button type="submit" class="btn text" id="psend">Отправить</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="mpub" aria-labelledby="mpubTitle">
+  <svg class="dlg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>
+  <h2 id="mpubTitle">Добавить музыку</h2>
+
+  <div class="gate" id="mgate" hidden>
+    <p class="supporting">Чтобы добавить трек, войдите через GitHub. Так мы знаем, кто его загрузил.</p>
+    <a class="btn tonal" href="/api/auth/login">Войти через GitHub</a>
+    <div class="dlg-actions" style="align-self:stretch"><button type="button" class="btn text" id="mgateclose">Закрыть</button></div>
+  </div>
+
+  <form id="mForm" novalidate hidden>
+    <p class="supporting">Загружайте только то, на что у вас есть права или открытая лицензия. Трек появится в каталоге после проверки.</p>
+    <div class="filepick">
+      <button type="button" class="btn outlined" id="mchoose"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z"/></svg>Выбрать аудио</button>
+      <span id="mname">Файл не выбран (до 32 МБ)</span>
+      <input type="file" id="mfile" accept=".mp3,.ogg,.opus,.flac,.wav,.m4a,audio/*" hidden>
+    </div>
+    <div class="field">
+      <input type="text" id="mtitle" maxlength="100" placeholder=" " autocomplete="off">
+      <label for="mtitle">Название трека *</label>
+    </div>
+    <div class="field">
+      <input type="text" id="martist" maxlength="100" placeholder=" " autocomplete="off">
+      <label for="martist">Автор трека *</label>
+    </div>
+    <div class="field">
+      <input type="text" id="malbum" maxlength="100" placeholder=" " autocomplete="off">
+      <label for="malbum">Альбом (необязательно)</label>
+    </div>
+    <div class="field">
+      <input type="text" id="mlic" maxlength="80" placeholder=" " autocomplete="off" list="liclist">
+      <label for="mlic">Лицензия *</label>
+      <datalist id="liclist"><option value="Моё авторство"><option value="CC0"><option value="CC BY 4.0"><option value="CC BY-SA 4.0"><option value="Другая открытая лицензия"></datalist>
+    </div>
+    <div class="field">
+      <input type="text" id="mcover" maxlength="300" placeholder=" " autocomplete="off">
+      <label for="mcover">Ссылка на обложку, https:// (необязательно)</label>
+    </div>
+    <label class="check"><input type="checkbox" id="mrights"><span>У меня есть права на этот трек или он распространяется по открытой лицензии *</span></label>
+    <p id="mstatus" role="status"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn text" id="mcancel">Закрыть</button>
+      <button type="submit" class="btn text" id="msend">Отправить</button>
     </div>
   </form>
 </dialog>
@@ -456,7 +506,7 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
     fillCats();
     pub.showModal();
   }
-  $("pubBtn").onclick = function () { openDialog(null); };
+  $("pubBtn").onclick = function () { if (tab === "music") openMusicDialog(); else openDialog(null); };
   $("pcancel").onclick = $("pgateclose").onclick = function () { pub.close(); };
   $("pchoose").onclick = function () { $("pfile").click(); };
   $("pfile").addEventListener("change", function () {
@@ -550,7 +600,8 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
       else ico.textContent = "\u266A";
       var body = el("div", "body");
       body.appendChild(el("h2", "name", t.title));
-      body.appendChild(el("div", "sup", [t.artist, t.album, t.duration ? dur(t.duration) : "", t.format].filter(Boolean).join(" \u00b7 ")));
+      body.appendChild(el("div", "by", t.artist || "Автор не указан"));
+      body.appendChild(el("div", "sup", [t.album, t.duration ? dur(t.duration) : "", t.format].filter(Boolean).join(" \u00b7 ")));
       if (t.license) body.appendChild(el("div", "pid", "Лицензия: " + t.license));
       row.appendChild(ico); row.appendChild(body); card.appendChild(row);
       var au = document.createElement("audio");
@@ -571,7 +622,7 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
     $("list").classList.toggle("hidden", m);
     $("cats").classList.toggle("hidden", m);
     $("mlist").classList.toggle("hidden", !m);
-    $("pubBtn").classList.toggle("hidden", m);
+    $("pubLbl").textContent = m ? "Добавить музыку" : "Опубликовать плагин";
     $("q").placeholder = m ? "Поиск музыки" : "Поиск плагинов";
     $("q").setAttribute("aria-label", $("q").placeholder);
     $("sub").textContent = m ? (mloaded ? (mfailed ? "Не удалось загрузить музыку" : "Треков: " + tracks.length) : "Загрузка…")
@@ -586,6 +637,62 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
   }).catch(function () { mloaded = true; mfailed = true; })
     .then(function () { if (tab === "music") setTab("music"); });
   if (location.hash === "#music") setTab("music");
+  // ---- Добавление музыки ----
+  var mpub = $("mpub"), mstatus = $("mstatus"), mdur = 0;
+  function msay(text, err) { mstatus.textContent = text; mstatus.className = err ? "err" : ""; }
+  function openMusicDialog() {
+    msay(""); mdur = 0;
+    $("mForm").reset(); $("mname").textContent = "Файл не выбран (до 32 МБ)";
+    $("mgate").hidden = !!user; $("mForm").hidden = !user;
+    mpub.showModal();
+  }
+  $("mcancel").onclick = $("mgateclose").onclick = function () { mpub.close(); };
+  $("mchoose").onclick = function () { $("mfile").click(); };
+  $("mfile").addEventListener("change", function () {
+    var f = $("mfile").files[0]; mdur = 0;
+    $("mname").textContent = f ? f.name + " \u00b7 " + size(f.size) : "Файл не выбран (до 32 МБ)";
+    if (!f) return;
+    // Название и автор из имени «Автор - Название.mp3», если поля пустые (автора всё равно нужно проверить).
+    var base = f.name.replace(/\.[^.]+$/, ""), mm = /^(.+?)\s+-\s+(.+)$/.exec(base);
+    if (!$("mtitle").value) $("mtitle").value = (mm ? mm[2] : base).slice(0, 100);
+    if (mm && !$("martist").value) $("martist").value = mm[1].slice(0, 100);
+    var a = new Audio(), u = URL.createObjectURL(f);
+    a.preload = "metadata";
+    a.onloadedmetadata = function () { if (isFinite(a.duration)) mdur = Math.round(a.duration); URL.revokeObjectURL(u); };
+    a.onerror = function () { URL.revokeObjectURL(u); };
+    a.src = u;
+  });
+  $("mForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var f = $("mfile").files[0], v = function (id) { return $(id).value.trim(); };
+    if (!f) return msay("Выберите аудиофайл", true);
+    if (!/\.(mp3|ogg|opus|flac|wav|m4a)$/i.test(f.name)) return msay("Подходят mp3, ogg, opus, flac, wav и m4a", true);
+    if (f.size > 32 * 1024 * 1024) return msay("Через сайт можно отправить трек до 32 МБ", true);
+    if (!v("mtitle")) return msay("Укажите название трека", true);
+    if (!v("martist")) return msay("Укажите автора трека: это обязательное поле", true);
+    if (!v("mlic")) return msay("Укажите лицензию или напишите «Моё авторство»", true);
+    if (v("mcover") && !/^https:\/\//i.test(v("mcover"))) return msay("Ссылка на обложку должна начинаться с https://", true);
+    if (!$("mrights").checked) return msay("Подтвердите, что у вас есть права на трек", true);
+    var meta = { title: v("mtitle"), artist: v("martist"), album: v("malbum"), license: v("mlic"), cover: v("mcover"), duration: mdur, rights: true };
+    var metaBytes = new TextEncoder().encode(JSON.stringify(meta));
+    var btn = $("msend"); btn.disabled = true; msay("Отправка…");
+    fetch("/api/publish-music", {
+      method: "POST",
+      headers: { "X-Meta-Len": String(metaBytes.length), "Content-Type": "application/octet-stream" },
+      body: new Blob([metaBytes, f])
+    })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, d: d }; }); })
+      .then(function (res) {
+        if (res.ok) {
+          mpub.close();
+          var what = "Трек " + (res.d.artist || "") + " \u2014 " + (res.d.title || "");
+          snack(res.d.published ? what + " опубликован, в каталоге появится через 1\u20132 минуты" : what + " отправлен на проверку" + (res.d.reason ? ". " + res.d.reason : ""));
+        } else if (res.status === 401) { user = null; renderAcct(); render(); openMusicDialog(); }
+        else msay(res.d.error || "Не удалось отправить", true);
+      })
+      .catch(function () { msay("Нет связи с сервером", true); })
+      .then(function () { btn.disabled = false; });
+  });
 })();
 </script>
 </body>
