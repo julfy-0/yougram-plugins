@@ -144,6 +144,16 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
 .snack{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom,0px));z-index:9;transform:translate(-50%,16px);max-width:calc(100% - 32px);padding:14px 16px;border-radius:4px;background:var(--inverse-surface);color:var(--inverse-on-surface);font:400 14px/20px var(--font);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s}
 .snack.on{opacity:1;transform:translate(-50%,0)}
 
+/* Tabs */
+.tabs{display:flex;border-bottom:1px solid var(--outline-variant);margin:8px 0 0}
+.tab{flex:1;height:48px;border:0;background:transparent;color:var(--on-surface-variant);font:500 14px/20px var(--font);letter-spacing:.1px;cursor:pointer;position:relative}
+.tab:hover{background:color-mix(in srgb,var(--on-surface-variant) 8%,transparent)}
+.tab[aria-selected=true]{color:var(--primary)}
+.tab[aria-selected=true]::after{content:"";position:absolute;left:16px;right:16px;bottom:0;height:3px;border-radius:3px 3px 0 0;background:var(--primary)}
+.trk .ico{border-radius:12px}
+.trk audio{width:100%;margin-top:12px;height:40px}
+.trk .pid{font-family:var(--font)}
+
 @media (max-width:480px){.fab span{display:none}.fab{padding:0 16px;border-radius:16px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -154,6 +164,10 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
     <h1>YouGram Plugins</h1>
     <p class="sub" id="sub">Загрузка…</p>
     <div class="acct" id="acct"></div>
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab" role="tab" id="tabPlugins" aria-selected="true">Плагины</button>
+      <button type="button" class="tab" role="tab" id="tabMusic" aria-selected="false">Музыка</button>
+    </div>
   </div>
   <div class="progress on" id="progress" role="progressbar" aria-label="Загрузка"></div>
 </header>
@@ -166,6 +180,7 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
   </div>
   <div class="chips" id="cats"></div>
   <div id="list"></div>
+  <div id="mlist" class="hidden"></div>
 </main>
 
 <button type="button" class="fab" id="pubBtn">
@@ -345,9 +360,9 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
   }
 
   $("q").addEventListener("input", function (e) {
-    q = e.target.value.trim().toLowerCase(); $("qclear").hidden = !e.target.value; render();
+    q = e.target.value.trim().toLowerCase(); $("qclear").hidden = !e.target.value; render(); renderMusic();
   });
-  $("qclear").onclick = function () { $("q").value = ""; q = ""; $("qclear").hidden = true; $("q").focus(); render(); };
+  $("qclear").onclick = function () { $("q").value = ""; q = ""; $("qclear").hidden = true; $("q").focus(); render(); renderMusic(); };
   window.addEventListener("scroll", function () { $("bar").classList.toggle("scrolled", window.scrollY > 4); }, { passive: true });
 
   var snackTimer;
@@ -507,10 +522,70 @@ dialog{max-height:calc(100% - 32px);overflow-y:auto}
 
   fetch("index.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (d) {
     plugins = d.plugins || []; loaded = true;
-    $("sub").textContent = "Плагинов: " + plugins.length;
+    if (tab === "plugins") $("sub").textContent = "Плагинов: " + plugins.length;
     cats(); render();
-  }).catch(function () { loaded = true; failed = true; $("sub").textContent = "Не удалось загрузить каталог"; render(); })
+  }).catch(function () { loaded = true; failed = true; if (tab === "plugins") $("sub").textContent = "Не удалось загрузить каталог"; render(); })
     .then(function () { $("progress").classList.remove("on"); });
+  // ---- Музыка: каталог из music.json ----
+  var tracks = [], mloaded = false, mfailed = false, tab = "plugins";
+  function dur(n) { n = Math.max(0, Math.round(+n || 0)); return Math.floor(n / 60) + ":" + ("0" + (n % 60)).slice(-2); }
+  function renderMusic() {
+    var list = $("mlist"); list.textContent = "";
+    if (!mloaded) return;
+    var items = tracks.filter(function (t) {
+      return t && t.title && safeUrl(t.url) && ((t.title + " " + (t.artist || "") + " " + (t.album || "")).toLowerCase().indexOf(q) !== -1);
+    });
+    if (!items.length) {
+      var e = el("div", "empty");
+      e.appendChild(cookie());
+      e.appendChild(el("p", null, mfailed ? "Не удалось загрузить музыку" : tracks.length ? "Ничего не найдено" : "Пока нет треков"));
+      list.appendChild(e);
+      return;
+    }
+    var group = el("div", "group");
+    items.forEach(function (t) {
+      var card = el("article", "card trk"), row = el("div", "row"), ico = el("div", "ico");
+      var cu = t.cover && safeUrl(t.cover);
+      if (cu) { var img = document.createElement("img"); img.src = cu; img.alt = ""; img.loading = "lazy"; ico.appendChild(img); }
+      else ico.textContent = "\u266A";
+      var body = el("div", "body");
+      body.appendChild(el("h2", "name", t.title));
+      body.appendChild(el("div", "sup", [t.artist, t.album, t.duration ? dur(t.duration) : "", t.format].filter(Boolean).join(" \u00b7 ")));
+      if (t.license) body.appendChild(el("div", "pid", "Лицензия: " + t.license));
+      row.appendChild(ico); row.appendChild(body); card.appendChild(row);
+      var au = document.createElement("audio");
+      au.controls = true; au.preload = "none"; au.src = safeUrl(t.url);
+      au.addEventListener("play", function () {
+        document.querySelectorAll("#mlist audio").forEach(function (o) { if (o !== au) o.pause(); });
+      });
+      card.appendChild(au);
+      group.appendChild(card);
+    });
+    list.appendChild(group);
+  }
+  function setTab(name) {
+    tab = name;
+    var m = name === "music";
+    $("tabPlugins").setAttribute("aria-selected", String(!m));
+    $("tabMusic").setAttribute("aria-selected", String(m));
+    $("list").classList.toggle("hidden", m);
+    $("cats").classList.toggle("hidden", m);
+    $("mlist").classList.toggle("hidden", !m);
+    $("pubBtn").classList.toggle("hidden", m);
+    $("q").placeholder = m ? "Поиск музыки" : "Поиск плагинов";
+    $("q").setAttribute("aria-label", $("q").placeholder);
+    $("sub").textContent = m ? (mloaded ? (mfailed ? "Не удалось загрузить музыку" : "Треков: " + tracks.length) : "Загрузка…")
+                             : (failed ? "Не удалось загрузить каталог" : "Плагинов: " + plugins.length);
+    if (m) renderMusic(); else render();
+    if (location.hash !== (m ? "#music" : "")) history.replaceState(null, "", m ? "#music" : location.pathname + location.search);
+  }
+  $("tabPlugins").onclick = function () { setTab("plugins"); };
+  $("tabMusic").onclick = function () { setTab("music"); };
+  fetch("music.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (d) {
+    tracks = Array.isArray(d.tracks) ? d.tracks : []; mloaded = true;
+  }).catch(function () { mloaded = true; mfailed = true; })
+    .then(function () { if (tab === "music") setTab("music"); });
+  if (location.hash === "#music") setTab("music");
 })();
 </script>
 </body>
