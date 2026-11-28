@@ -34,6 +34,8 @@ SUBMIT_RE = re.compile(r"<!--\s*yg-submit:(\{.*?\})\s*-->", re.S)
 MUSIC_RE = re.compile(r"<!--\s*yg-music:(\{.*?\})\s*-->", re.S)
 AUDIO_EXT = {".mp3", ".ogg", ".opus", ".flac", ".wav", ".m4a"}
 MAX_AUDIO = 32 * 1024 * 1024
+MAX_COVER = 2 * 1024 * 1024
+COVER_RE = re.compile(r".*-cover\.(png|jpg|webp)", re.I)
 MAGIC = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".webp": b"RIFF"}
 
 
@@ -192,6 +194,10 @@ def build_music(releases, trusted):
         if not asset or not url or asset.get("size", 0) > MAX_AUDIO:
             warn(f"{where}: нет подходящего аудиофайла (https, до 32 МБ), пропущено")
             continue
+        cover_asset = next((a for a in rel.get("assets", [])
+                            if COVER_RE.fullmatch(a["name"]) and a.get("state", "uploaded") == "uploaded"
+                            and a.get("size", 0) <= MAX_COVER), None)
+        cover = (cover_asset and https_or_none(cover_asset.get("browser_download_url"))) or https_or_none(o.get("cover")) or ""
         login = str(o.get("login", "")) if isinstance(o.get("login"), str) else ""
         t = {
             "id": f"rel-{where}",
@@ -201,7 +207,7 @@ def build_music(releases, trusted):
             "duration": o["duration"] if isinstance(o.get("duration"), int) and 0 < o["duration"] <= 36000 else 0,
             "format": os.path.splitext(asset["name"])[1].lower().lstrip("."),
             "license": str(o.get("license", ""))[:80],
-            "cover": https_or_none(o.get("cover")) or "",
+            "cover": cover,
             "url": url,
             "added": unix(rel["published_at"]),
             "verified": login.lower() in trusted,

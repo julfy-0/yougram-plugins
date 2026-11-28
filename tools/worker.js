@@ -505,6 +505,17 @@ async function publish(request, url, env) {
 // после Publish tools/build_index.py добавляет трек в site/music.json. Автор трека (artist) обязателен.
 
 const MAX_AUDIO = 32 * 1024 * 1024;
+const MAX_COVER = 2 * 1024 * 1024;
+
+// Обложка: png, jpg или webp (тоже по содержимому).
+function sniffImage(buf) {
+  const u = new Uint8Array(buf, 0, Math.min(buf.byteLength, 16));
+  const at = (i, str) => [...str].every((ch, k) => u[i + k] === ch.charCodeAt(0));
+  if (u[0] === 0x89 && at(1, "PNG")) return "png";
+  if (u[0] === 0xff && u[1] === 0xd8 && u[2] === 0xff) return "jpg";
+  if (at(0, "RIFF") && at(8, "WEBP")) return "webp";
+  return "";
+}
 
 // Формат определяем по содержимому, а не по имени файла.
 function sniffAudio(buf) {
@@ -530,7 +541,7 @@ async function publishMusic(request, url, env) {
   const size = Number(request.headers.get("content-length"));
   const metaLen = Number(request.headers.get("x-meta-len"));
   if (!Number.isFinite(size) || size < 100) return json({ error: "Файл пустой или повреждён" }, 400);
-  if (size > MAX_AUDIO + 64 * 1024) return json({ error: "Через сайт можно отправить трек до 32 МБ" }, 413);
+  if (size > MAX_AUDIO + MAX_COVER + 64 * 1024) return json({ error: "Через сайт можно отправить трек до 32 МБ и обложку до 2 МБ" }, 413);
   if (!request.body) return json({ error: "Нет файла" }, 400);
   if (env.FEEDBACK && !isAdmin(env, user) && (await limited(env, request, "mu", 10))) {
     return json({ error: "Слишком много загрузок, попробуйте позже" }, 429);
@@ -544,9 +555,17 @@ async function publishMusic(request, url, env) {
   } catch (e) {
     return json({ error: e.message }, 400);
   }
-  const { meta: f, file: buf } = parts;
-  if (buf.byteLength < 100) return json({ error: "Файл пустой или повреждён" }, 400);
-  if (buf.byteLength > MAX_AUDIO) return json({ error: "Через сайт можно отправить трек до 32 МБ" }, 413);
+  const { meta: f, file: rest } = parts;
+  // После JSON идут аудио и, если есть, обложка. Длины приходят в meta.
+  const audioLen = Number.isInteger(f.audioLen) ? f.audioLen : rest.byteLength;
+  const coverLen = Number.isInteger(f.coverLen) ? f.coverLen : 0;
+  if (audioLen < 100 || coverLen < 0 || audioLen + coverLen !== rest.byteLength) return json({ error: "Файл пустой или повреждён" }, 400);
+  if (audioLen > MAX_AUDIO) return json({ error: "Через сайт можно отправить трек до 32 МБ" }, 413);
+  if (coverLen > MAX_COVER) return json({ error: "Обложка должна быть не больше 2 МБ" }, 413);
+  const buf = rest.slice(0, audioLen);
+  const coverBuf = coverLen ? rest.slice(audioLen) : null;
+  const coverExt = coverBuf ? sniffImage(coverBuf) : "";
+  if (coverBuf && !coverExt) return json({ error: "Обложка должна быть картинкой png, jpg или webp" }, 400);
 
   const format = sniffAudio(buf);
   if (!format) return json({ error: "Это не аудиофайл. Подходят mp3, ogg/opus, flac, wav и m4a" }, 400);
@@ -591,7 +610,7 @@ async function publishMusic(request, url, env) {
     }
   }
 
-  const marker = { uid: user.uid, login: user.login, kind: "music", title, artist, album, license, cover, duration, format };
+  const marker = { uid: user.uid, login: user.login, kind: "music", title, artist, album, license, cover: coverBuf ? "" : cover, duration, format };
   const metaJson = JSON.stringify(marker).replace(/>/g, "\\u003e").replace(/</g, "\\u003c");
   const tag = `music-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
 
@@ -621,6 +640,16 @@ async function publishMusic(request, url, env) {
   if (!upload.ok) {
     await fetch(rel, { method: "DELETE", headers: ghHeaders });
     return json({ error: `Не удалось загрузить файл (GitHub ${upload.status})` }, 502);
+  }
+  if (coverBuf) {
+    const up2 = await fetch(
+      `https://uploads.github.com/repos/${env.REPO}/releases/${release.id}/assets?name=${encodeURIComponent(`${tag}-cover.${coverExt}`)}`,
+      { method: "POST", headers: { ...ghHeaders, "Content-Type": "application/octet-stream" }, body: coverBuf },
+    );
+    if (!up2.ok) {
+      await fetch(rel, { method: "DELETE", headers: ghHeaders });
+      return json({ error: `Не удалось загрузить обложку (GitHub ${up2.status})` }, 502);
+    }
   }
 
   let published = false;
